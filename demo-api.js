@@ -1786,6 +1786,28 @@ async function handle(method, url, headers, body) {
   }
   const delDev = pathname.match(/^\/api\/v1\/devices\/([^/]+)$/);
   if (method === 'DELETE' && delDev) { const id = decodeURIComponent(delDev[1]); t.devices = t.devices.filter((d) => d.id !== id); return { deletedId: id }; }
+  const syncState = () => ({
+    settings: { time: true, punches: true, employees: true, minutes: 15, ...t.sync },
+    status: { lastRunAt: null, imported: 0, devices: [], ...t.syncStatus },
+    running: false
+  });
+  if (method === 'GET' && pathname === '/api/v1/devices/sync') return syncState();
+  if (method === 'POST' && pathname === '/api/v1/devices/sync') {
+    if (!Number.isInteger(body.minutes) || body.minutes < 5 || body.minutes > 1440) throw new AppError('INVALID_SYNC', 'El intervalo debe estar entre 5 y 1440 minutos.');
+    t.sync = { time: body.time, punches: body.punches, employees: body.employees, minutes: body.minutes };
+    return syncState();
+  }
+  if (method === 'POST' && pathname === '/api/v1/devices/sync/run') {
+    const { settings: s } = syncState();
+    if (!s.time && !s.punches && !s.employees) throw new AppError('SYNC_DISABLED', 'Active al menos una función de sincronización y guarde.');
+    const stamp = nowStamp();
+    const due = s.punches ? t.pending.filter((p) => p.timestamp <= stamp) : [];
+    t.pending = t.pending.filter((p) => !due.includes(p));
+    const imported = due.filter((r) => insertLog(t, r).inserted).length;
+    const message = [s.punches && `${imported} checada(s) nueva(s)`, s.time && 'hora correcta', s.employees && 'empleados al día'].filter(Boolean).join(' · ');
+    t.syncStatus = { lastRunAt: new Date().toISOString(), imported, devices: t.devices.filter((d) => d.connectionMode !== 'USB').map((d) => ({ name: d.deviceName, ok: true, message })) };
+    return syncState();
+  }
   if (method === 'POST' && pathname === '/api/v1/devices/discover') {
     await new Promise((r) => setTimeout(r, 2200)); // como la búsqueda real (~3 s)
     const net = String(body.network || '').trim().replace(/\.(0|x|\*)$/i, '');

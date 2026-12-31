@@ -2099,7 +2099,40 @@ async function refreshAllData() {
   renderEmployeesTable(document.getElementById('searchEmployeeInput').value);
   renderRulesLists();
   renderRecentLogs();
+  await loadSyncForm();
   await runAttendanceReport();
+}
+
+// --- Sincronización automática con el reloj ---
+let lastSyncRun = null;
+
+function renderSyncStatus({ status }) {
+  const box = document.getElementById('syncStatus');
+  const failed = status.devices.some((d) => !d.ok);
+  box.className = `probe-box ${failed ? 'probe-warn' : ''}`;
+  box.innerHTML = status.lastRunAt
+    ? `Última vez: ${esc(new Date(status.lastRunAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }))}` +
+      (status.devices.map((d) => `<br><strong>${esc(d.name)}:</strong> ${esc(d.message)}`).join('') || '<br>No hay relojes de red registrados.')
+    : 'Todavía no se ha sincronizado.';
+  lastSyncRun = status.lastRunAt;
+}
+
+async function loadSyncForm() {
+  const s = await apiRequest('/api/v1/devices/sync');
+  document.getElementById('syncPunches').checked = s.settings.punches;
+  document.getElementById('syncTime').checked = s.settings.time;
+  document.getElementById('syncEmployees').checked = s.settings.employees;
+  document.getElementById('syncMinutes').value = s.settings.minutes;
+  renderSyncStatus(s);
+}
+
+// Avisa si el servidor sincronizó solo; no recarga la pantalla para no borrar lo que se esté capturando
+async function pollSync() {
+  if (!currentUser || document.hidden) return;
+  const s = await apiRequest('/api/v1/devices/sync');
+  if (s.status.lastRunAt === lastSyncRun) return;
+  renderSyncStatus(s);
+  if (s.status.imported) showToast(`Llegaron ${s.status.imported} checadas nuevas del reloj. Genere el reporte para verlas.`);
 }
 
 function switchView(viewName) {
@@ -2722,6 +2755,43 @@ window.addEventListener('DOMContentLoaded', async () => {
       return msg;
     });
   });
+
+  // Sincronización automática
+  const saveSync = () =>
+    apiRequest('/api/v1/devices/sync', {
+      method: 'POST',
+      body: JSON.stringify({
+        punches: document.getElementById('syncPunches').checked,
+        time: document.getElementById('syncTime').checked,
+        employees: document.getElementById('syncEmployees').checked,
+        minutes: Number(document.getElementById('syncMinutes').value)
+      })
+    });
+  document.getElementById('formSync')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      renderSyncStatus(await saveSync());
+      showToast('Sincronización automática guardada.');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  document.getElementById('btnSyncNow')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Sincronizando...';
+    try {
+      await saveSync();
+      renderSyncStatus(await apiRequest('/api/v1/devices/sync/run', { method: 'POST', body: '{}' }));
+      await refreshAllData();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Sincronizar ahora';
+    }
+  });
+  setInterval(() => pollSync().catch(() => {}), 60000);
 
   // USB Import
   document.getElementById('usbFileInput')?.addEventListener('change', async (e) => {
