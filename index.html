@@ -482,30 +482,17 @@
                 <label for="shiftName">Nombre del Horario *</label>
                 <input type="text" id="shiftName" required placeholder="Ej. Turno General" />
               </div>
-              <div class="form-row-2">
-                <div class="form-group">
-                  <label for="shiftEntry">Hora Entrada *</label>
-                  <input type="time" id="shiftEntry" value="08:00" required />
-                </div>
-                <div class="form-group">
-                  <label for="shiftExit">Hora Salida *</label>
-                  <input type="time" id="shiftExit" value="18:00" required />
-                </div>
+              <div class="form-group">
+                <label for="shiftTolerance">Minutos de Tolerancia *</label>
+                <input type="number" id="shiftTolerance" value="10" min="0" max="120" required />
               </div>
-              <div class="form-row-2">
-                <div class="form-group">
-                  <label for="shiftTolerance">Minutos de Tolerancia *</label>
-                  <input type="number" id="shiftTolerance" value="10" min="0" max="120" required />
-                </div>
-                <div class="form-group">
-                  <label for="shiftWorkDaysPreset">Días de Trabajo</label>
-                  <select id="shiftWorkDaysPreset">
-                    <option value="1,2,3,4,5,6">Lunes a Sábado</option>
-                    <option value="1,2,3,4,5">Lunes a Viernes</option>
-                    <option value="0,1,2,3,4,5,6">Lunes a Domingo</option>
-                  </select>
-                </div>
-              </div>
+              <fieldset class="week-schedule">
+                <legend>Horario de cada día</legend>
+                <p class="card-desc">Marque los días que se trabajan. Comida: minutos a descontar; vacía usa la general de la empresa.</p>
+                <div class="week-head" aria-hidden="true"><span>Día</span><span>Entrada</span><span>Salida</span><span>Comida</span></div>
+                <div id="shiftWeek"></div>
+                <button type="button" class="btn btn-outline btn-sm" id="btnCopyFirstDay">Copiar el primer día a los demás</button>
+              </fieldset>
               <div class="form-actions">
                 <button type="submit" class="btn btn-primary" id="btnSaveShift">Guardar Horario</button>
                 <button type="button" class="btn btn-outline" id="btnResetShiftForm" style="display:none">Cancelar
@@ -749,12 +736,9 @@
                   </select>
                 </div>
                 <div class="form-group">
-                  <label for="compMealMinutes">Tiempo de Comida Diario</label>
-                  <select id="compMealMinutes">
-                    <option value="60">60 min (1 Hora)</option>
-                    <option value="30">30 min</option>
-                    <option value="0">Sin descuento (Jornada corrida)</option>
-                  </select>
+                  <label for="compMealMinutes">Tiempo de Comida (minutos)</label>
+                  <input type="number" id="compMealMinutes" value="60" min="0" max="240" step="1" required />
+                  <span class="field-hint">0 = jornada corrida, sin descuento</span>
                 </div>
               </div>
               <div class="brand-fields" data-brand-fields="comp"></div>
@@ -874,12 +858,8 @@
                   </select>
                 </div>
                 <div class="form-group">
-                  <label for="caMeal">Tiempo de Comida</label>
-                  <select id="caMeal">
-                    <option value="60" selected>60 min</option>
-                    <option value="30">30 min</option>
-                    <option value="0">Sin descuento</option>
-                  </select>
+                  <label for="caMeal">Tiempo de Comida (minutos)</label>
+                  <input type="number" id="caMeal" value="60" min="0" max="240" step="1" required />
                 </div>
               </div>
               <div class="brand-fields" data-brand-fields="ca"></div>

@@ -1190,6 +1190,7 @@ function renderCompanyBranding() {
   if (compWeeklyInput) compWeeklyInput.value = String(co.weeklyMaxHours || 46);
   const compMealInput = document.getElementById('compMealMinutes');
   if (compMealInput) compMealInput.value = String(co.mealBreakMinutes ?? 60);
+  document.querySelectorAll('#shiftWeek [data-f="mealMinutes"]').forEach((i) => (i.placeholder = String(co.mealBreakMinutes ?? 60)));
   setBrandFields('comp', { accentColor: co.accentColor || '', logoUrl: co.logoUrl || '' });
 }
 
@@ -1267,7 +1268,7 @@ function resetDeviceFormForNew() {
 function populateSelectOptions() {
   const empShiftSelect = document.getElementById('empShiftId');
   empShiftSelect.innerHTML = state.shifts
-    .map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (${esc(s.entryTime)} a ${esc(s.exitTime)})</option>`)
+    .map((s) => `<option value="${esc(s.id)}">${esc(s.name)} — ${esc(shiftSummary(s))}</option>`)
     .join('');
 
   const departments = Array.from(new Set(state.employees.map((e) => e.department))).sort();
@@ -1344,6 +1345,55 @@ function renderEmployeesTable(searchQuery = '') {
     .join('');
 }
 
+// --- Horario por día (editor semanal) ---
+const WEEK = [[1, 'Lunes'], [2, 'Martes'], [3, 'Miércoles'], [4, 'Jueves'], [5, 'Viernes'], [6, 'Sábado'], [0, 'Domingo']];
+
+function dayScheduleOf(shift, day) {
+  return shift.daySchedules?.[day] || { entryTime: shift.entryTime, exitTime: shift.exitTime, mealMinutes: null };
+}
+
+function renderShiftWeek(shift = { entryTime: '08:00', exitTime: '18:00', workDays: [1, 2, 3, 4, 5, 6] }) {
+  document.getElementById('shiftWeek').innerHTML = WEEK.map(([day, name]) => {
+    const on = shift.workDays.includes(day);
+    const d = dayScheduleOf(shift, day);
+    const off = on ? '' : 'disabled';
+    return `<div class="week-row" data-day="${day}">
+        <label><input type="checkbox" data-f="on" ${on ? 'checked' : ''} /> ${name}</label>
+        <input type="time" data-f="entryTime" value="${esc(d.entryTime)}" aria-label="Entrada del ${name}" required ${off} />
+        <input type="time" data-f="exitTime" value="${esc(d.exitTime)}" aria-label="Salida del ${name}" required ${off} />
+        <input type="number" data-f="mealMinutes" value="${esc(d.mealMinutes ?? '')}" min="0" max="240" placeholder="${esc(state.company?.mealBreakMinutes ?? 60)}" aria-label="Minutos de comida del ${name}" ${off} />
+      </div>`;
+  }).join('');
+}
+
+function readShiftWeek() {
+  const daySchedules = {};
+  const workDays = [];
+  document.querySelectorAll('#shiftWeek .week-row').forEach((row) => {
+    const f = (k) => row.querySelector(`[data-f="${k}"]`);
+    if (!f('on').checked) return;
+    const day = Number(row.dataset.day);
+    workDays.push(day);
+    const meal = f('mealMinutes').value;
+    daySchedules[day] = { entryTime: f('entryTime').value, exitTime: f('exitTime').value, mealMinutes: meal === '' ? null : Number(meal) };
+  });
+  return { workDays, daySchedules };
+}
+
+// "Lunes a Viernes 08:00–18:00 · Sábado 10:00–13:00": junta días seguidos con el mismo horario
+function shiftSummary(shift) {
+  const groups = [];
+  WEEK.forEach(([day, name], i) => {
+    if (!shift.workDays.includes(day)) return;
+    const d = dayScheduleOf(shift, day);
+    const text = `${d.entryTime}–${d.exitTime}${d.mealMinutes === null ? '' : ` (comida ${d.mealMinutes} min)`}`;
+    const last = groups.at(-1);
+    if (last && last.text === text && last.end === i - 1) Object.assign(last, { to: name, end: i });
+    else groups.push({ from: name, to: name, text, end: i });
+  });
+  return groups.map((g) => `${g.from === g.to ? g.from : `${g.from} a ${g.to}`} ${g.text}`).join(' · ');
+}
+
 function renderRulesLists() {
   const shiftsBox = document.getElementById('listShiftsContainer');
   shiftsBox.innerHTML = state.shifts
@@ -1352,7 +1402,7 @@ function renderRulesLists() {
       <div class="stack-row">
         <div>
           <strong>${esc(s.name)}</strong>
-          <span>Entrada: ${esc(s.entryTime)} | Salida: ${esc(s.exitTime)} | Tolerancia: ${esc(s.lateToleranceMinutes)} min</span>
+          <span>${esc(shiftSummary(s))} · Tolerancia ${esc(s.lateToleranceMinutes)} min</span>
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn btn-outline btn-sm req-admin" data-action="edit-shift" data-id="${esc(s.id)}">Editar</button>
@@ -1578,7 +1628,7 @@ function openEmployeeDetail(employeeId) {
     const avg = Math.round(ins.reduce((a, b) => a + b, 0) / ins.length);
     const hh = String(Math.floor(avg / 60)).padStart(2, '0');
     const mm = String(avg % 60).padStart(2, '0');
-    const scheduled = s.days[0].scheduledEntry;
+    const scheduled = [...new Set(s.days.filter((d) => d.checkIn).map((d) => d.scheduledEntry))].join(' / ');
     punctBox.className = `probe-box ${s.lateDays > 0 ? 'probe-warn' : 'probe-ok'}`;
     punctBox.innerHTML = `Hora promedio de entrada: <strong>${hh}:${mm}</strong> (horario ${esc(scheduled)}) · ${esc(s.totalLateMinutes)} min de retardo acumulados en ${ins.length} días con checada.`;
   }
@@ -2321,24 +2371,32 @@ window.addEventListener('DOMContentLoaded', async () => {
   const resetShiftForm = () => {
     document.getElementById('formShift').reset();
     document.getElementById('shiftId').value = '';
-    document.getElementById('shiftEntry').value = '08:00';
-    document.getElementById('shiftExit').value = '18:00';
     document.getElementById('shiftTolerance').value = '10';
-    document.getElementById('shiftWorkDaysPreset').value = '1,2,3,4,5,6';
+    renderShiftWeek();
     document.getElementById('shiftFormTitle').textContent = '1. Horarios y Regla de Retardo';
     document.getElementById('btnSaveShift').textContent = 'Guardar Horario';
     document.getElementById('btnResetShiftForm').style.display = 'none';
   };
 
   document.getElementById('btnResetShiftForm')?.addEventListener('click', resetShiftForm);
+  renderShiftWeek();
+  document.getElementById('shiftWeek').addEventListener('change', (e) => {
+    if (e.target.dataset.f !== 'on') return;
+    e.target.closest('.week-row').querySelectorAll('input:not([data-f="on"])').forEach((i) => (i.disabled = !e.target.checked));
+  });
+  document.getElementById('btnCopyFirstDay').addEventListener('click', () => {
+    const rows = [...document.querySelectorAll('#shiftWeek .week-row')].filter((r) => r.querySelector('[data-f="on"]').checked);
+    for (const row of rows.slice(1)) {
+      for (const k of ['entryTime', 'exitTime', 'mealMinutes']) row.querySelector(`[data-f="${k}"]`).value = rows[0].querySelector(`[data-f="${k}"]`).value;
+    }
+  });
 
   document.getElementById('formShift')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      const workDays = document
-        .getElementById('shiftWorkDaysPreset')
-        .value.split(',')
-        .map(Number);
+      const { workDays, daySchedules } = readShiftWeek();
+      if (!workDays.length) return showToast('Marque al menos un día de trabajo.');
+      const first = daySchedules[workDays[0]];
       const isEditing = Boolean(document.getElementById('shiftId').value);
 
       await apiRequest('/api/v1/shifts', {
@@ -2346,10 +2404,11 @@ window.addEventListener('DOMContentLoaded', async () => {
         body: JSON.stringify({
           id: document.getElementById('shiftId').value || undefined,
           name: document.getElementById('shiftName').value,
-          entryTime: document.getElementById('shiftEntry').value,
-          exitTime: document.getElementById('shiftExit').value,
+          entryTime: first.entryTime,
+          exitTime: first.exitTime,
           lateToleranceMinutes: Number(document.getElementById('shiftTolerance').value),
-          workDays
+          workDays,
+          daySchedules
         })
       });
       resetShiftForm();
@@ -2371,12 +2430,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (action === 'edit-shift') {
       document.getElementById('shiftId').value = shift.id;
       document.getElementById('shiftName').value = shift.name;
-      document.getElementById('shiftEntry').value = shift.entryTime;
-      document.getElementById('shiftExit').value = shift.exitTime;
+      renderShiftWeek(shift);
       document.getElementById('shiftTolerance').value = shift.lateToleranceMinutes;
-      if (Array.isArray(shift.workDays)) {
-        document.getElementById('shiftWorkDaysPreset').value = shift.workDays.join(',');
-      }
       document.getElementById('shiftFormTitle').textContent = `Modificando Horario: ${shift.name}`;
       document.getElementById('btnSaveShift').textContent = 'Guardar Cambios';
       document.getElementById('btnResetShiftForm').style.display = 'inline-block';

@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 const __BRAND = {"productName":"Aion","productTagline":"Control de asistencia · de Aesip","vendorName":"Aesip","accentColor":"#FFB000"};
-const { AppError, formatApiResponse, formatApiError, validateEmployeeInput, validateShiftInput, validateHolidayInput, validateLeaveInput } = (function () {
+const { AppError, formatApiResponse, formatApiError, validateEmployeeInput, MAX_MEAL_MINUTES, validateShiftInput, validateHolidayInput, validateLeaveInput } = (function () {
 
 // shared/contracts.mjs
 // Single source of truth for schemas, API contracts, and standard error formatting (GEMINI v4.2)
@@ -72,6 +72,36 @@ function validateEmployeeInput(payload = {}) {
   };
 }
 
+const MAX_MEAL_MINUTES = 240;
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DAY_LABELS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+// Horario propio de cada día: { "6": { entryTime, exitTime, mealMinutes } }
+// mealMinutes null = usar el tiempo de comida general de la empresa
+function validateDaySchedules(input, workDays) {
+  const out = {};
+  for (const day of workDays) {
+    const d = input?.[day];
+    if (!d) continue;
+    const label = DAY_LABELS[day];
+    const entryTime = String(d.entryTime ?? '').trim();
+    const exitTime = String(d.exitTime ?? '').trim();
+    if (!HHMM.test(entryTime) || !HHMM.test(exitTime)) {
+      throw new AppError('INVALID_SHIFT', `Capture la hora de entrada y de salida del ${label}.`);
+    }
+    if (exitTime <= entryTime) {
+      throw new AppError('INVALID_SHIFT', `La salida del ${label} debe ser después de la entrada.`);
+    }
+    const blank = d.mealMinutes === null || d.mealMinutes === undefined || d.mealMinutes === '';
+    const mealMinutes = blank ? null : Number(d.mealMinutes);
+    if (!blank && (!Number.isInteger(mealMinutes) || mealMinutes < 0 || mealMinutes > MAX_MEAL_MINUTES)) {
+      throw new AppError('INVALID_SHIFT', `La comida del ${label} debe estar entre 0 y ${MAX_MEAL_MINUTES} minutos.`);
+    }
+    out[day] = { entryTime, exitTime, mealMinutes };
+  }
+  return out;
+}
+
 function validateShiftInput(payload = {}) {
   const name = String(payload.name ?? '').trim();
   const entryTime = String(payload.entryTime ?? '08:00').trim();
@@ -88,6 +118,9 @@ function validateShiftInput(payload = {}) {
   if (!/^\d{2}:\d{2}$/.test(entryTime) || !/^\d{2}:\d{2}$/.test(exitTime)) {
     throw new AppError('INVALID_SHIFT', 'Formato de hora inválido (use HH:MM).');
   }
+  if (workDays.length === 0 || workDays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
+    throw new AppError('INVALID_SHIFT', 'Marque al menos un día de trabajo.');
+  }
 
   return {
     id: payload.id || `shift-${Date.now()}`,
@@ -96,7 +129,8 @@ function validateShiftInput(payload = {}) {
     exitTime,
     lateToleranceMinutes: Math.max(0, lateToleranceMinutes),
     absenceThresholdMinutes: Math.max(0, absenceThresholdMinutes),
-    workDays
+    workDays,
+    daySchedules: validateDaySchedules(payload.daySchedules, workDays)
   };
 }
 
@@ -145,7 +179,7 @@ function validateLeaveInput(payload = {}) {
   };
 }
 
-return { AppError, formatApiResponse, formatApiError, validateEmployeeInput, validateShiftInput, validateHolidayInput, validateLeaveInput };
+return { AppError, formatApiResponse, formatApiError, validateEmployeeInput, MAX_MEAL_MINUTES, validateShiftInput, validateHolidayInput, validateLeaveInput };
 })();
 const { LFT_WEEKLY_LIMITS_BY_YEAR, getLegalMaxWeeklyHours, evaluateAttendanceReport } = (function () {
 
@@ -225,6 +259,27 @@ function getDateRangeArray(startDateStr, endDateStr) {
 
 const DAY_NAMES = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
+// Horario de un día: el propio de ese día si se capturó, o el general del turno
+function resolveDaySchedule(shift, dayOfWeek, generalMealMinutes) {
+  const own = shift.daySchedules?.[dayOfWeek];
+  const entryTime = own?.entryTime || shift.entryTime;
+  const exitTime = own?.exitTime || shift.exitTime;
+  const entryMinutes = timeToMinutes(entryTime);
+  const grossMinutes = Math.max(0, timeToMinutes(exitTime) - entryMinutes);
+  const ownMeal = own?.mealMinutes ?? null;
+  // Comida general: sólo en jornadas de 6 h o más. Comida capturada para el día: siempre.
+  const mealMinutes = ownMeal !== null ? Number(ownMeal) : grossMinutes >= 360 ? generalMealMinutes : 0;
+  return {
+    entryTime,
+    exitTime,
+    entryMinutes,
+    mealMinutes,
+    // Quien se va antes de este tiempo no alcanzó a comer: no se le descuenta (6.5 h, o menos si el día es corto)
+    mealAfterMinutes: ownMeal !== null ? Math.min(390, grossMinutes * 0.65) : 390,
+    maxOrdinaryHours: Number(Math.min(8, Math.max(1, (grossMinutes - mealMinutes) / 60)).toFixed(2))
+  };
+}
+
 function evaluateAttendanceReport({
   startDate,
   endDate,
@@ -290,14 +345,7 @@ function evaluateAttendanceReport({
         ? Number(customToleranceMinutes)
         : Number(shift.lateToleranceMinutes ?? 10);
 
-    const entryMinutes = timeToMinutes(shift.entryTime);
-    const exitMinutes = timeToMinutes(shift.exitTime);
-    const scheduledGrossMinutes = Math.max(0, exitMinutes - entryMinutes);
-    const effectiveMealMinutes = scheduledGrossMinutes >= 360 ? Number(mealBreakMinutes) : 0;
-    const dailyMaxOrdinaryHours = Number(
-      Math.min(8, Math.max(1, (scheduledGrossMinutes - effectiveMealMinutes) / 60)).toFixed(2)
-    );
-
+    const scheduleByDay = [0, 1, 2, 3, 4, 5, 6].map((d) => resolveDaySchedule(shift, d, Number(mealBreakMinutes)));
     const workDays = Array.isArray(shift.workDays) ? shift.workDays : [1, 2, 3, 4, 5, 6];
     const empLeaves = leaves.filter((l) => l.employeeId === emp.id || l.employeeId === emp.zkUserId);
 
@@ -314,6 +362,7 @@ function evaluateAttendanceReport({
 
     for (const dayObj of dateRange) {
       const { date, dayOfWeek } = dayObj;
+      const schedule = scheduleByDay[dayOfWeek];
       const key = `${emp.zkUserId}::${date}`;
       const dayLogs = (logsByUserAndDate.get(key) || [])
         .slice()
@@ -330,10 +379,10 @@ function evaluateAttendanceReport({
       if (firstPunch && lastPunch) {
         const grossDiffMin = timeToMinutes(lastPunch) - timeToMinutes(firstPunch);
         if (grossDiffMin > 0) {
-          // Deduct meal break if shift is >= 6.5 hours so effective net hours comply with LFT Art. 63-64
-          const netMin = grossDiffMin > 390 ? grossDiffMin - effectiveMealMinutes : grossDiffMin;
+          // Deduct meal break so effective net hours comply with LFT Art. 63-64
+          const netMin = grossDiffMin > schedule.mealAfterMinutes ? grossDiffMin - schedule.mealMinutes : grossDiffMin;
           workedHours = Number(Math.max(0, netMin / 60).toFixed(2));
-          ordinaryHours = Number(Math.min(workedHours, dailyMaxOrdinaryHours).toFixed(2));
+          ordinaryHours = Number(Math.min(workedHours, schedule.maxOrdinaryHours).toFixed(2));
           overtimeHours = Number(Math.max(0, workedHours - ordinaryHours).toFixed(2));
         }
       }
@@ -380,7 +429,7 @@ function evaluateAttendanceReport({
           empAbsences++;
         } else {
           const punchMinutes = timeToMinutes(firstPunch);
-          const diffFromEntry = punchMinutes - entryMinutes;
+          const diffFromEntry = punchMinutes - schedule.entryMinutes;
           if (diffFromEntry > tolerance) {
             status = 'RETARDO';
             lateMinutes = diffFromEntry;
@@ -421,8 +470,8 @@ function evaluateAttendanceReport({
         department: emp.department,
         position: emp.position,
         shiftName: shift.name,
-        scheduledEntry: shift.entryTime,
-        scheduledExit: shift.exitTime,
+        scheduledEntry: schedule.entryTime,
+        scheduledExit: schedule.exitTime,
         checkIn: firstPunch,
         checkOut: lastPunch,
         totalPunches: dayLogs.length,
@@ -1207,7 +1256,7 @@ const between = (r, lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
 // Datos de ejemplo
 // ---------------------------------------------------------------------------
 const SHIFTS = [
-  { id: 'shift-default', name: 'Turno Operativo (08:00 - 18:00)', entryTime: '08:00', exitTime: '18:00', lateToleranceMinutes: 10, absenceThresholdMinutes: 120, workDays: [1, 2, 3, 4, 5, 6] },
+  { id: 'shift-default', name: 'Turno Operativo (08:00 - 18:00)', entryTime: '08:00', exitTime: '18:00', lateToleranceMinutes: 10, absenceThresholdMinutes: 120, workDays: [1, 2, 3, 4, 5, 6], daySchedules: { 6: { entryTime: '08:00', exitTime: '14:00', mealMinutes: 0 } } },
   { id: 'shift-admin', name: 'Turno Administrativo (08:30 - 17:30)', entryTime: '08:30', exitTime: '17:30', lateToleranceMinutes: 10, absenceThresholdMinutes: 120, workDays: [1, 2, 3, 4, 5] }
 ];
 
@@ -1480,7 +1529,7 @@ function sanitizeCompanyFields(payload = {}, current = {}) {
   const weeklyMaxHours = Number(pick('weeklyMaxHours', current.weeklyMaxHours ?? 46));
   if (![40, 42, 44, 46, 48].includes(weeklyMaxHours)) throw new AppError('INVALID_COMPANY', 'La jornada semanal debe ser 40, 42, 44, 46 o 48 horas.', { field: 'weeklyMaxHours' });
   const mealBreakMinutes = Number(pick('mealBreakMinutes', current.mealBreakMinutes ?? 60));
-  if (!Number.isFinite(mealBreakMinutes) || mealBreakMinutes < 0 || mealBreakMinutes > 120) throw new AppError('INVALID_COMPANY', 'El tiempo de comida debe estar entre 0 y 120 minutos.', { field: 'mealBreakMinutes' });
+  if (!Number.isFinite(mealBreakMinutes) || mealBreakMinutes < 0 || mealBreakMinutes > MAX_MEAL_MINUTES) throw new AppError('INVALID_COMPANY', `El tiempo de comida debe estar entre 0 y ${MAX_MEAL_MINUTES} minutos.`, { field: 'mealBreakMinutes' });
   return { name, rfc, branchName: String(pick('branchName', current.branchName ?? '')).trim().slice(0, 120), accentColor, logoUrl, weeklyMaxHours, mealBreakMinutes };
 }
 
